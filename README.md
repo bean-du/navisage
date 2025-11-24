@@ -58,19 +58,100 @@ async fn main() -> anyhow::Result<()> {
 
 ## Examples
 
-Run the comprehensive showcase:
+See the `examples/` directory for complete examples:
 
 ```bash
-cargo run --example showcase
+# Basic usage demonstration
+cargo run --example basic_usage
+
+# Advanced analysis (call graphs, references)
+cargo run --example analysis_demo
+
+# File watching and auto-reindexing
+cargo run --example watcher_demo
 ```
 
-This demonstrates all Navisage capabilities including:
-- Indexing and incremental updates
-- Symbol search and filtering
-- Code structure analysis  
-- Relationship discovery
-- Statistics and metrics
-- Performance testing
+## Comprehensive Usage Guide
+
+### 1. Client Initialization
+
+```rust
+use navisage::NavisageClient;
+
+let client = NavisageClient::builder()
+    .database_path("./my_project.db")  // Required: where to store index
+    .cache_size(500)                   // Optional: search result cache size
+    .build()
+    .await?;
+```
+
+### 2. Indexing
+
+```rust
+// Full directory indexing
+let stats = client.index_directory("./src").await?;
+println!("Indexed: {}, Updated: {}, Skipped: {}", 
+         stats.indexed, stats.updated, stats.skipped);
+
+// Incremental indexing (only changed files)
+let stats = client.index_incremental("./src").await?;
+```
+
+### 3. Searching & Querying
+
+```rust
+// Search for symbols by name
+let results = client.search("MyFunction", 10).await?;
+
+// Find all usages/references of a symbol
+let usages = client.find_usages("MyStruct").await?;
+
+// Get symbol context (related symbols, definitions)
+let context = client.get_context("symbol:abc123").await?;
+
+// Get symbol definition details
+let definition = client.get_definition("symbol:abc123").await?;
+```
+
+### 4. Call Graph Analysis
+
+```rust
+use navisage::ThingExt;
+
+// Get call graph for a function
+let symbols = client.search("my_function", 1).await?;
+if let Some(symbol) = symbols.first() {
+    if let Some(id) = &symbol.id {
+        let id_str = format!("symbol:{}", id.clean_id());
+        let graph = client.get_call_graph(&id_str).await?;
+        
+        println!("Callers: {}", graph.callers.len());
+        println!("Callees: {}", graph.callees.len());
+    }
+}
+```
+
+### 5. File Watching (Auto-Reindexing)
+
+```rust
+// Start watching a directory for changes
+client.start_watching("./src").await?;
+
+// The watcher will automatically reindex changed files
+// ...your application runs...
+
+// Stop watching when done
+client.stop_watching().await?;
+```
+
+### 6. Database Statistics
+
+```rust
+let stats = client.get_database_stats().await?;
+println!("Total symbols: {}", stats.total_symbols);
+println!("Total files: {}", stats.total_files);
+println!("Symbols by kind: {:?}", stats.symbols_by_kind);
+```
 
 ## Architecture
 

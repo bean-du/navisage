@@ -43,8 +43,8 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     
     // 索引您的项目
-    let stats = client.index_incremental("src").await?;
-    println!("已索引 {} 个文件", stats.total_files);
+    let stats = client.index_directory("src").await?;
+    println!("已索引 {} 个文件", stats.indexed);
     
     // 搜索符号
     let results = client.search("MyStruct", 10).await?;
@@ -58,19 +58,90 @@ async fn main() -> anyhow::Result<()> {
 
 ## 示例
 
-运行综合演示:
+查看 `examples/` 目录获取完整示例:
 
 ```bash
-cargo run --example showcase
+# 基础使用演示
+cargo run --example basic_usage
+
+# 高级分析（调用图、引用）
+cargo run --example analysis_demo
+
+# 真实场景集成
+cargo run --example realworld_scenarios
+
+# 性能测试
+cargo run --example performance_demo
 ```
 
-展示所有 Navisage 功能，包括:
-- 索引和增量更新
-- 符号搜索和过滤
-- 代码结构分析
-- 关系发现
-- 统计和指标
-- 性能测试
+## 完整使用指南
+
+### 1. 客户端初始化
+
+```rust
+use navisage::NavisageClient;
+
+let client = NavisageClient::builder()
+    .database_path("./my_project.db")  // 必需：索引存储位置
+    .cache_size(500)                   // 可选：搜索结果缓存大小
+    .build()
+    .await?;
+```
+
+### 2. 索引
+
+```rust
+// 完整目录索引
+let stats = client.index_directory("./src").await?;
+println!("已索引: {}, 更新: {}, 跳过: {}", 
+         stats.indexed, stats.updated, stats.skipped);
+
+// 增量索引（仅索引变更文件）
+let stats = client.index_incremental("./src").await?;
+```
+
+### 3. 搜索与查询
+
+```rust
+// 按名称搜索符号
+let results = client.search("MyFunction", 10).await?;
+
+// 查找符号的所有引用
+let usages = client.find_usages("MyStruct").await?;
+
+// 获取符号上下文
+let context = client.get_context("symbol:abc123", 5).await?;
+
+// 获取符号定义详情
+let definition = client.get_definition("symbol:abc123").await?;
+```
+
+### 4. 调用图分析
+
+```rust
+use navisage::ThingExt;
+
+// 获取函数的调用图
+let symbols = client.search("my_function", 1).await?;
+if let Some(symbol) = symbols.first() {
+    if let Some(id) = &symbol.id {
+        let id_str = format!("symbol:{}", id.clean_id());
+        let graph = client.get_call_graph(&id_str).await?;
+        
+        println!("调用者: {}", graph.callers.len());
+        println!("被调用者: {}", graph.callees.len());
+    }
+}
+```
+
+### 5. 数据库统计
+
+```rust
+let stats = client.stats().await?;
+println!("总符号数: {}", stats.total_symbols);
+println!("总文件数: {}", stats.total_files);
+println!("按类型分类: {:?}", stats.symbols_by_kind);
+```
 
 ## 架构
 

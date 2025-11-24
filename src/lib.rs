@@ -54,15 +54,33 @@
 
 // Simplified public API - recommended for most users
 pub use client::NavisageClient;
-pub use model::{Symbol, File, IndexStats, IndexProgress, IndexPhase, IndexedFile, IndexError, DatabaseStats};
-pub use codemap::{CodeMap, CodeMapError, CodeItem};
+pub use codemap::{CodeItem, CodeMap, CodeMapError};
 pub use error::{NavisageError, Result};
+pub use model::{
+    CallGraph,
+    CallSite,
+    DatabaseStats,
+    DependencyGraph,
+    DependencyType,
+    File,
+    GitMetadata,
+    IndexError,
+    IndexPhase,
+    IndexProgress,
+    IndexStats,
+    IndexedFile,
+    ModuleDependency,
+    // v0.2: Advanced features
+    Reference,
+    ReferenceType,
+    Symbol,
+};
 
 // Core modules
-pub mod model;
 pub mod client;
 pub mod codemap;
 pub mod error;
+pub mod model;
 
 /// Advanced API for users who need fine-grained control.
 ///
@@ -74,30 +92,33 @@ pub mod error;
 /// - `LanguageRegistry`: Language parser management
 pub mod advanced {
     pub use crate::indexer::Indexer;
-    pub use crate::storage::Storage;
-    pub use crate::query::QueryEngine;
-    pub use crate::watcher::WatcherService;
     pub use crate::language_registry::LanguageRegistry;
+    pub use crate::query::QueryEngine;
+    pub use crate::storage::Storage;
+    pub use crate::watcher::WatcherService;
 }
 
 // Internal modules
+mod builder; // Builder pattern
+mod call_graph; // v0.2: Call graph analysis
 mod indexer;
-mod storage;
-mod watcher;
-mod utils;  // This declares the module
-mod query;
 mod language_registry;
-mod builder;  // Builder pattern
-mod traits;  // Core traits
+mod query;
+mod reference_extractor; // v0.2: Reference extraction
+mod storage;
+mod symbol_resolver; // v0.2: Symbol resolution
+mod traits;
+mod utils; // This declares the module
+mod watcher; // Core traits
 
 // Re-export utils as public
-pub use utils::{clean_id_string, ThingExt};
+pub use utils::{ThingExt, clean_id_string};
 
 // Re-export builder
 pub use builder::ClientBuilder;
 
 // Re-export traits for advanced users
-pub use traits::{StorageBackend, CodeIndexer, SymbolQuery};
+pub use traits::{CodeIndexer, StorageBackend, SymbolQuery};
 
 #[cfg(test)]
 mod tests {
@@ -128,7 +149,7 @@ mod tests {
         assert_eq!(items.len(), 3);
         assert_eq!(items[0].name, "my_func");
         assert_eq!(items[0].kind, "function_item");
-        
+
         assert_eq!(items[1].name, "MyStruct");
         assert_eq!(items[1].kind, "struct_item");
 

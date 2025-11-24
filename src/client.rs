@@ -25,7 +25,7 @@
 //!     
 //!     // Index a directory
 //!     let stats = client.index_incremental("src").await?;
-//!     println!("Indexed {} new files, updated {}, skipped {}", 
+//!     println!("Indexed {} new files, updated {}, skipped {}",
 //!              stats.indexed, stats.updated, stats.skipped);
 //!     
 //!     // Search for symbols
@@ -46,7 +46,7 @@
 //! # async fn main() -> anyhow::Result<()> {
 //! # let client = NavisageClient::new("./db").await?;
 //! let stats = client.index_directory_with_progress("src", |progress| {
-//!     println!("Phase: {:?}, Progress: {:.1}%", 
+//!     println!("Phase: {:?}, Progress: {:.1}%",
 //!              progress.phase, progress.percentage());
 //! }).await?;
 //! # Ok(())
@@ -54,12 +54,12 @@
 //! ```
 
 use crate::indexer::Indexer;
-use crate::storage::Storage;
+use crate::model::{IndexPhase, IndexProgress, IndexStats, Symbol};
 use crate::query::QueryEngine;
-use crate::model::{Symbol, IndexStats, IndexProgress, IndexPhase};
-use std::sync::Arc;
-use std::path::Path;
+use crate::storage::Storage;
 use anyhow::Result;
+use std::path::Path;
+use std::sync::Arc;
 
 /// Unified Navisage client providing a simple, high-level API.
 ///
@@ -94,10 +94,11 @@ pub struct NavisageClient {
     /// Query engine for symbol search
     pub(crate) query_engine: QueryEngine,
     /// In-memory search cache (query -> results)
-    /// 
+    ///
     /// Caches search results to improve repeat query performance. Automatically
     /// cleared after indexing operations to ensure fresh results.
-    pub(crate) search_cache: Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<Vec<Symbol>>>>>,
+    pub(crate) search_cache:
+        Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<Vec<Symbol>>>>>,
 }
 
 impl NavisageClient {
@@ -123,9 +124,9 @@ impl NavisageClient {
     pub fn builder() -> crate::ClientBuilder {
         crate::ClientBuilder::new()
     }
-    
+
     /// Create a new Navisage client.
-    /// 
+    ///
     /// Index an entire directory (full indexing).
     ///
     /// Performs a complete index of all supported source files in the given directory,
@@ -157,7 +158,7 @@ impl NavisageClient {
     pub async fn index_directory(&self, path: impl AsRef<Path>) -> Result<IndexStats> {
         self.index_directory_with_progress(path, |_| {}).await
     }
-    
+
     /// Index an entire directory with progress reporting.
     ///
     /// Similar to [`index_directory`](Self::index_directory), but accepts a callback function
@@ -184,23 +185,23 @@ impl NavisageClient {
     /// # async fn main() -> anyhow::Result<()> {
     /// # let client = NavisageClient::new("./db").await?;
     /// let stats = client.index_directory_with_progress("src", |progress| {
-    ///     println!("Progress: {:.1}% ({}/{})", 
+    ///     println!("Progress: {:.1}% ({}/{})",
     ///              progress.percentage(), progress.completed, progress.total);
     /// }).await?;
     /// # Ok(())
     /// # }
     /// ```
     pub async fn index_directory_with_progress<F>(
-        &self, 
+        &self,
         path: impl AsRef<Path>,
         mut progress_callback: F,
-    ) -> Result<IndexStats> 
+    ) -> Result<IndexStats>
     where
         F: FnMut(IndexProgress),
     {
         let start = std::time::Instant::now();
         let path = path.as_ref();
-        
+
         // Phase 1: Scanning
         progress_callback(IndexProgress {
             completed: 0,
@@ -208,10 +209,10 @@ impl NavisageClient {
             current_file: None,
             phase: IndexPhase::Scanning,
         });
-        
+
         let maps = self.indexer.index_dir(path)?;
         let total = maps.len();
-        
+
         // Phase 2: Saving
         for (i, map) in maps.iter().enumerate() {
             progress_callback(IndexProgress {
@@ -221,9 +222,21 @@ impl NavisageClient {
                 phase: IndexPhase::Saving,
             });
         }
-        
+
         self.storage.save_maps_batch(maps).await?;
-        
+
+        // v0.2: Post-processing - resolve cross-file references and rebuild call graph
+        // This is necessary because references to symbols in other files can't be resolved
+        // during initial indexing (when the target file hasn't been indexed yet)
+        let resolved_count = self
+            .storage
+            .resolve_cross_file_references_improved()
+            .await?;
+        if resolved_count > 0 {
+            // After resolving references, rebuild call graph from the resolved references
+            self.storage.rebuild_call_graph().await?;
+        }
+
         // Complete
         progress_callback(IndexProgress {
             completed: total,
@@ -231,10 +244,10 @@ impl NavisageClient {
             current_file: None,
             phase: IndexPhase::Complete,
         });
-        
+
         // 清除缓存（数据已变化）
         self.clear_cache();
-        
+
         Ok(IndexStats {
             total_files: total,
             indexed: total,
@@ -246,7 +259,7 @@ impl NavisageClient {
             duration: start.elapsed(),
         })
     }
-    
+
     /// Search for symbols by name.
     ///
     /// Performs a fuzzy search across all indexed symbols, returning matching results.
@@ -283,18 +296,18 @@ impl NavisageClient {
     /// ```
     pub async fn search(&self, query: &str, limit: usize) -> Result<Vec<Symbol>> {
         let cache_key = format!("{}:{}", query, limit);
-        
+
         // Try to get results from cache
         if let Ok(cache) = self.search_cache.lock() {
             if let Some(cached) = cache.get(&cache_key) {
                 // Arc::clone is cheap - just increments reference count
-                return Ok((*Arc::clone(cached)).clone());  // Clone the Arc, then deref and clone Vec for API
+                return Ok((*Arc::clone(cached)).clone()); // Clone the Arc, then deref and clone Vec for API
             }
         }
-        
+
         // Cache miss - execute query
         let results = self.query_engine.search(query, limit).await?;
-        
+
         // Update cache (with simple size limit)
         if let Ok(mut cache) = self.search_cache.lock() {
             if cache.len() >= 100 {
@@ -304,10 +317,154 @@ impl NavisageClient {
             // Wrap in Arc for cheap sharing
             cache.insert(cache_key, Arc::new(results.clone()));
         }
-        
+
         Ok(results)
     }
-    
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // v0.2: Reference Query APIs
+    // ═══════════════════════════════════════════════════════════════════════
+
+    /// Find all references to a symbol.
+    ///
+    /// Returns all places in the codebase where the specified symbol is referenced.
+    /// This enables "find all references" functionality.
+    ///
+    /// # Arguments
+    /// * `symbol_id` - Database ID of the symbol (as string)
+    ///
+    /// # Returns
+    /// Vector of `Reference` objects showing where the symbol is used
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # use navisage::NavisageClient;
+    /// # #[tokio::main]
+    /// # async fn main() -> anyhow::Result<()> {
+    /// # let client = NavisageClient::builder()
+    /// #     .database_path("./test_db")
+    /// #     .build()
+    /// #     .await?;
+    /// let refs = client.find_references("symbol:abc123").await?;
+    /// for r in refs {
+    ///     println!("Referenced at {}:{}", r.line, r.column);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn find_references(&self, symbol_id: &str) -> Result<Vec<crate::model::Reference>> {
+        use surrealdb::sql::Thing;
+        // Parse the ID string
+        let thing = Thing::from((
+            symbol_id.split(':').nth(0).unwrap_or("symbol"),
+            symbol_id.split(':').nth(1).unwrap_or(""),
+        ));
+        self.storage.find_references(&thing).await
+    }
+
+    /// Find all usages of symbols with a given name.
+    ///
+    /// Searches for all symbols with the specified name and returns all their references.
+    /// Useful when you have a symbol name but not the ID.
+    ///
+    /// # Arguments
+    /// * `symbol_name` - Name of the symbol to search for
+    ///
+    /// # Returns
+    /// Vector of `Reference` objects for all matching symbols
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # use navisage::NavisageClient;
+    /// # #[tokio::main]
+    /// # async fn main() -> anyhow::Result<()> {
+    /// # let client = NavisageClient::builder()
+    /// #     .database_path("./test_db")
+    /// #     .build()
+    /// #     .await?;
+    /// let usages = client.find_usages("my_function").await?;
+    /// println!("Found {} usages of my_function", usages.len());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn find_usages(&self, symbol_name: &str) -> Result<Vec<crate::model::Reference>> {
+        self.storage.find_usages(symbol_name).await
+    }
+
+    /// Get the count of references for a symbol.
+    ///
+    /// Returns how many times the symbol is referenced in the codebase.
+    ///
+    /// # Arguments
+    /// * `symbol_id` - Database ID of the symbol (as string)
+    ///
+    /// # Returns
+    /// Number of references
+    pub async fn get_reference_count(&self, symbol_id: &str) -> Result<usize> {
+        use surrealdb::sql::Thing;
+        let thing = Thing::from((
+            symbol_id.split(':').nth(0).unwrap_or("symbol"),
+            symbol_id.split(':').nth(1).unwrap_or(""),
+        ));
+        self.storage.get_reference_count(&thing).await
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    // v0.2: Call Graph APIs
+    // ═══════════════════════════════════════════════════════════════════════
+
+    /// Get the call graph for a function.
+    ///
+    /// Returns all callers and callees of the specified function.
+    ///
+    /// # Arguments
+    /// * `symbol_id` - Database ID of the function (as string)
+    ///
+    /// # Returns
+    /// CallGraph showing all call relationships
+    pub async fn get_call_graph(&self, symbol_id: &str) -> Result<crate::model::CallGraph> {
+        use surrealdb::sql::Thing;
+        let thing = Thing::from((
+            symbol_id.split(':').nth(0).unwrap_or("symbol"),
+            symbol_id.split(':').nth(1).unwrap_or(""),
+        ));
+        self.storage.get_call_graph(&thing).await
+    }
+
+    /// Get all functions that call the specified function.
+    ///
+    /// # Arguments
+    /// * `symbol_id` - The function to find callers for
+    ///
+    /// # Returns
+    /// Vector of caller symbol IDs (as Things)
+    pub async fn get_callers(&self, symbol_id: &str) -> Result<Vec<surrealdb::sql::Thing>> {
+        use surrealdb::sql::Thing;
+        let thing = Thing::from((
+            symbol_id.split(':').nth(0).unwrap_or("symbol"),
+            symbol_id.split(':').nth(1).unwrap_or(""),
+        ));
+        self.storage.get_callers(&thing).await
+    }
+
+    /// Get all functions called by the specified function.
+    ///
+    /// # Arguments
+    /// * `symbol_id` - The function to find callees for
+    ///
+    /// # Returns
+    /// Vector of callee symbol IDs (as Things)
+    pub async fn get_callees(&self, symbol_id: &str) -> Result<Vec<surrealdb::sql::Thing>> {
+        use surrealdb::sql::Thing;
+        let thing = Thing::from((
+            symbol_id.split(':').nth(0).unwrap_or("symbol"),
+            symbol_id.split(':').nth(1).unwrap_or(""),
+        ));
+        self.storage.get_callees(&thing).await
+    }
+
     /// Clear the search results cache.
     ///
     /// This method is automatically called after indexing operations to ensure fresh
@@ -329,7 +486,7 @@ impl NavisageClient {
             cache.clear();
         }
     }
-    
+
     /// Get contextual information for a symbol, including source code.
     ///
     /// Retrieves the symbol's documentation, signature, and actual source code lines.
@@ -346,7 +503,7 @@ impl NavisageClient {
     pub async fn get_context(&self, symbol_id: &str, depth: usize) -> Result<String> {
         self.query_engine.get_context(symbol_id, depth).await
     }
-    
+
     /// Get related symbols (parent, children, and siblings).
     ///
     /// Retrieves symbols that have a structural relationship to the given symbol.
@@ -365,7 +522,7 @@ impl NavisageClient {
     pub async fn get_related(&self, symbol_id: &str) -> Result<Vec<Symbol>> {
         self.query_engine.get_related(symbol_id).await
     }
-    
+
     /// Update a single file in the index.
     ///
     /// Re-indexes the specified file, useful when you know a specific file has changed.
@@ -388,21 +545,21 @@ impl NavisageClient {
     /// ```
     pub async fn update_file(&self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
-        
+
         // Delete existing entry if present
         let path_str = path.to_string_lossy().to_string();
         self.storage.delete_file_and_symbols(&path_str).await?;
-        
+
         // Re-index the file
         let map = self.indexer.process_file(path)?;
         self.storage.save_map(map).await?;
-        
+
         // Clear cache
         self.clear_cache();
-        
+
         Ok(())
     }
-    
+
     /// Remove a file from the index.
     ///
     /// Deletes the specified file and all its symbols from the database.
@@ -429,7 +586,7 @@ impl NavisageClient {
         self.clear_cache();
         Ok(())
     }
-    
+
     /// Get database statistics.
     ///
     /// Returns comprehensive statistics about the indexed codebase including
@@ -453,27 +610,28 @@ impl NavisageClient {
     /// ```
     pub async fn stats(&self) -> Result<crate::model::DatabaseStats> {
         use std::collections::HashMap;
-        
+
         // Get all files
         let files = self.storage.list_indexed_files().await?;
-        
+
         // Get all symbols to build statistics (max 1000 due to search limit)
         let all_symbols = self.search("", 1000).await?;
-        
+
         // Count symbols by kind
         let mut symbols_by_kind = HashMap::new();
         for symbol in &all_symbols {
             *symbols_by_kind.entry(symbol.kind.clone()).or_insert(0) += 1;
         }
-        
+
         // Extract unique languages
-        let mut languages: Vec<String> = files.iter()
+        let mut languages: Vec<String> = files
+            .iter()
             .map(|f| f.language.clone())
             .collect::<std::collections::HashSet<_>>()
             .into_iter()
             .collect();
         languages.sort();
-        
+
         Ok(crate::model::DatabaseStats {
             total_files: files.len(),
             total_symbols: all_symbols.len(),
@@ -481,7 +639,7 @@ impl NavisageClient {
             languages,
         })
     }
-    
+
     /// Clean up orphaned data in the database.
     ///
     /// Removes symbols that reference files which no longer exist in the index.
@@ -509,7 +667,7 @@ impl NavisageClient {
         // 3. Delete those symbols
         Ok(0)
     }
-    
+
     /// List all symbols of a specific kind.
     ///
     /// Filters symbols by their kind (e.g., "function_item", "struct_item").
@@ -538,7 +696,7 @@ impl NavisageClient {
     pub async fn list_symbols_by_kind(&self, kind: &str, limit: usize) -> Result<Vec<Symbol>> {
         self.storage.list_symbols_by_kind(kind, limit).await
     }
-    
+
     /// Get the definition of a symbol by its ID.
     ///
     /// Retrieves the full symbol information including name, kind, location,
@@ -580,7 +738,7 @@ impl NavisageClient {
     /// # async fn main() -> anyhow::Result<()> {
     /// # let client = NavisageClient::new("./db").await?;
     /// let stats = client.index_incremental("src").await?;
-    /// println!("New: {}, Updated: {}, Skipped: {}", 
+    /// println!("New: {}, Updated: {}, Skipped: {}",
     ///          stats.indexed, stats.updated, stats.skipped);
     /// # Ok(())
     /// # }
@@ -619,25 +777,25 @@ impl NavisageClient {
     /// # async fn main() -> anyhow::Result<()> {
     /// # let client = NavisageClient::new("./db").await?;
     /// let stats = client.index_incremental_with_progress("src", |progress| {
-    ///     println!("Phase: {:?}, Progress: {}/{}", 
+    ///     println!("Phase: {:?}, Progress: {}/{}",
     ///              progress.phase, progress.completed, progress.total);
     /// }).await?;
-    /// println!("New: {}, Updated: {}, Skipped: {}", 
+    /// println!("New: {}, Updated: {}, Skipped: {}",
     ///          stats.indexed, stats.updated, stats.skipped);
     /// # Ok(())
     /// # }
     /// ```
     pub async fn index_incremental_with_progress<F>(
-        &self, 
+        &self,
         path: impl AsRef<Path>,
         mut progress_callback: F,
-    ) -> Result<IndexStats> 
+    ) -> Result<IndexStats>
     where
         F: FnMut(IndexProgress),
     {
         let start = std::time::Instant::now();
         let path = path.as_ref();
-        
+
         // Phase 1: Scanning
         progress_callback(IndexProgress {
             completed: 0,
@@ -645,22 +803,22 @@ impl NavisageClient {
             current_file: None,
             phase: IndexPhase::Scanning,
         });
-        
+
         // 1. Get all currently indexed files from database
         let indexed_files = self.storage.list_indexed_files().await?;
-        let mut indexed_map: std::collections::HashMap<String, crate::model::File> = 
-            indexed_files.into_iter()
-                .map(|f| (f.path.clone(), f))
-                .collect();
-        
+        let mut indexed_map: std::collections::HashMap<String, crate::model::File> = indexed_files
+            .into_iter()
+            .map(|f| (f.path.clone(), f))
+            .collect();
+
         // 2. Scan directory to get current state of files
         let current_maps = self.indexer.index_dir(path)?;
         let total = current_maps.len();
-        
+
         let mut to_index = Vec::new();
         let mut updated_count = 0;
         let mut skipped_count = 0;
-        
+
         // Phase 2: Parse and compare files against database
         for (i, map) in current_maps.into_iter().enumerate() {
             progress_callback(IndexProgress {
@@ -669,7 +827,7 @@ impl NavisageClient {
                 current_file: Some(map.file.path.clone()),
                 phase: IndexPhase::Parsing,
             });
-            
+
             if let Some(existing) = indexed_map.remove(&map.file.path) {
                 // File exists - check if it needs updating
                 if map.file.last_modified > existing.last_modified {
@@ -691,7 +849,7 @@ impl NavisageClient {
                 to_index.push(map);
             }
         }
-        
+
         // 4. Delete indexes for files that no longer exist
         let mut deleted_count = 0;
         for (_, old_file) in indexed_map {
@@ -704,7 +862,7 @@ impl NavisageClient {
                 deleted_count += 1;
             }
         }
-        
+
         // Phase 3: Saving
         let indexed_count = to_index.len();
         for (i, map) in to_index.iter().enumerate() {
@@ -715,9 +873,9 @@ impl NavisageClient {
                 phase: IndexPhase::Saving,
             });
         }
-        
+
         self.storage.save_maps_batch(to_index).await?;
-        
+
         // Complete
         progress_callback(IndexProgress {
             completed: indexed_count,
@@ -725,10 +883,10 @@ impl NavisageClient {
             current_file: None,
             phase: IndexPhase::Complete,
         });
-        
+
         // Clear cache since indexed data has changed
         self.clear_cache();
-        
+
         Ok(IndexStats {
             total_files: indexed_count + skipped_count,
             indexed: indexed_count - updated_count,

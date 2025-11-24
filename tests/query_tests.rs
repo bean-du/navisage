@@ -1,10 +1,8 @@
-use navisage::indexer::Indexer;
-use navisage::storage::Storage;
-use navisage::query::QueryEngine;
-use std::sync::Arc;
-use tempfile::TempDir;
+use navisage::advanced::{Indexer, QueryEngine, Storage};
 use std::fs;
+use std::sync::Arc;
 use surrealdb::sql::Id;
+use tempfile::TempDir;
 
 #[tokio::test]
 async fn test_query_engine_context() {
@@ -26,7 +24,7 @@ fn main() {
     let storage = Arc::new(Storage::new(&db_dir).await.unwrap());
     let indexer = Indexer::new();
     let maps = indexer.index_dir(temp_dir.path()).unwrap();
-    
+
     for map in maps {
         storage.save_map(map).await.unwrap();
     }
@@ -37,7 +35,7 @@ fn main() {
     let results = query_engine.search("main", 1).await.unwrap();
     assert_eq!(results.len(), 1);
     let main_symbol = &results[0];
-    
+
     // Extract the raw  string from the Id enum
     let symbol_id = match &main_symbol.id.as_ref().unwrap().id {
         Id::String(s) => s.clone(),
@@ -47,7 +45,11 @@ fn main() {
 
     // 3. Assert: Context should contain signature and docstring
     assert!(context.contains("fn main()"), "Context: {}", context);
-    assert!(context.contains("/// Main function"), "Context: {}", context);
+    assert!(
+        context.contains("/// Main function"),
+        "Context: {}",
+        context
+    );
 }
 
 #[tokio::test]
@@ -69,13 +71,13 @@ struct MyType;
     }
 
     let query_engine = QueryEngine::new(storage.clone());
-    
+
     // Search for MyType
     let results = query_engine.search("MyType", 1).await.unwrap();
     assert!(!results.is_empty(), "No results found for MyType");
-    
+
     let symbol = &results[0];
-    
+
     // Extract the raw string from the Id enum (avoids double-formatting from to_string())
     let symbol_id = match &symbol.id.as_ref().unwrap().id {
         Id::String(s) => s.clone(),
